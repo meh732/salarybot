@@ -98,7 +98,8 @@ export type AdminBotFlowStep =
   | 'awaiting_org_name'
   | 'awaiting_new_admin_id'
   | 'awaiting_new_admin_secret'
-  | 'awaiting_file_upload';
+  | 'awaiting_file_upload'
+  | 'awaiting_backup_restore';
 
 export interface AdminBotSession {
   step: AdminBotFlowStep;

@@ -1143,16 +1143,7 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition-colors"
                   >
                     <Download className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>دانلود بکاپ کامل (.json)</span>
-                  </a>
-
-                  <a
-                    href="/api/database/export?format=gz"
-                    download="payroll-db-backup.json.gz"
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-900/50 hover:bg-emerald-900/80 border border-emerald-500/40 text-emerald-200 text-xs font-semibold transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>دانلود بکاپ فشرده (.json.gz)</span>
+                    <span>دانلود فایل کامل بکاپ (.json)</span>
                   </a>
                 </div>
               </div>
@@ -1166,14 +1157,13 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
                   <span>۲. بازگردانی ۱۰۰٪ روی همین سرور یا سرور جدید (Restore)</span>
                 </h3>
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  پشتیبانی از .json و .json.gz
+                  فایل واحد .json
                 </span>
               </div>
 
               <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
                 <p>
-                  فایل بکاپ <code className="text-emerald-300">.json</code> یا{' '}
-                  <code className="text-cyan-300">.json.gz</code> را انتخاب کنید تا تمام فیش‌ها، فایل‌های PDF و تصاویر ضمیمه، عکس‌های کارت ملی پرسنل، لیست کاربران، تاریخچه پیام‌ها و تنظیمات ربات ۱۰۰٪ روی سرور بارگذاری شوند:
+                  فایل بکاپ کامل <code className="text-emerald-300">.json</code> دریافت‌شده از پنل یا ربات را انتخاب کنید تا تمام فیش‌ها، فایل‌های PDF و تصاویر ضمیمه، عکس‌های کارت ملی پرسنل، لیست کاربران، تاریخچه پیام‌ها و تنظیمات ربات ۱۰۰٪ روی سرور بارگذاری شوند:
                 </p>
 
                 <div className="bg-slate-900 border-2 border-dashed border-emerald-500/40 hover:border-emerald-400 rounded-2xl p-5 text-center transition-colors">
@@ -1203,10 +1193,10 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
                     <div className="text-xs font-bold text-white">
                       {isRestoring
                         ? 'در حال بارگذاری و بازگردانی کامل اطلاعات و تصاویر...'
-                        : 'کلیک کنید تا فایل بکاپ (.json یا .json.gz) را انتخاب و بازگردانی کنید'}
+                        : 'کلیک کنید تا فایل بکاپ (.json) را انتخاب و بازگردانی کنید'}
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      قابل استفاده هم در پنل وب و هم با ارسال مستقیم فایل بکاپ در چت ربات تلگرام یا بله
+                      قابل استفاده هم در پنل وب و هم با ارسال مستقیم فایل بکاپ در چت ربات تلگرام یا بله (دستور /restore)
                     </div>
                   </label>
                 </div>

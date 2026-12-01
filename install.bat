@@ -122,8 +122,25 @@ if exist "%INSTALL_DIR%\logs\server.pid" (
     set /p SRV_PID=<"%INSTALL_DIR%\logs\server.pid"
     tasklist /FI "PID eq !SRV_PID!" 2>nul | find /I "node.exe" >nul && set "IS_RUNNING=1"
 )
-if "!IS_RUNNING!"=="0" (
-    netstat -ano 2>nul | findstr /R ":!CURRENT_PORT! .*LISTENING" >nul && set "IS_RUNNING=1"
+if "!IS_RUNNING!"=="0" if exist "%INSTALL_DIR%\logs\supervisor.pid" (
+    set /p SUP_PID=<"%INSTALL_DIR%\logs\supervisor.pid"
+    tasklist /FI "PID eq !SUP_PID!" 2>nul | find /I "node.exe" >nul && set "IS_RUNNING=1"
+)
+exit /b 0
+
+:check_port_busy
+:: Sets PORT_BUSY=1 if another non-SalaryBot process is already listening on %~1
+set "PORT_BUSY=0"
+set "CHK_PORT=%~1"
+for /f "tokens=5" %%p in ('netstat -ano 2^>nul ^| findstr /R ":!CHK_PORT! .*LISTENING"') do (
+    if not "%%p"=="0" (
+        set "IS_OURS=0"
+        if exist "%INSTALL_DIR%\logs\server.pid" (
+            set /p OUR_SRV_PID=<"%INSTALL_DIR%\logs\server.pid"
+            if "%%p"=="!OUR_SRV_PID!" set "IS_OURS=1"
+        )
+        if "!IS_OURS!"=="0" set "PORT_BUSY=1"
+    )
 )
 exit /b 0
 
@@ -490,9 +507,25 @@ if %errorlevel% neq 0 (
 popd
 
 echo [4/6] Configuring Port, Web Panel Login, Bot Tokens, and Admin ID...
+:ask_install_port
 set "input_port="
 set /p "input_port=Enter Panel & Webhook Port [default: 3000]: "
 if "%input_port%"=="" set "input_port=3000"
+call :check_port_busy "%input_port%"
+if "%PORT_BUSY%"=="1" (
+    echo [WARNING] Port %input_port% is ALREADY used by another bot or application on this Windows machine!
+    set "port_override="
+    set /p "port_override=Choose another free port (recommended) or type 'force' to keep %input_port%: "
+    if /I not "!port_override!"=="force" (
+        if not "!port_override!"=="" (
+            set "input_port=!port_override!"
+            call :check_port_busy "!input_port!"
+            if "!PORT_BUSY!"=="1" goto :ask_install_port
+        ) else (
+            goto :ask_install_port
+        )
+    )
+)
 
 set "panel_user="
 set /p "panel_user=Enter Web Panel Login Username [default: admin]: "
@@ -670,9 +703,15 @@ set /p "adm_id=Admin Numeric Chat IDs (comma-separated): "
 set "adm_sec="
 set /p "adm_sec=In-Bot Master Secret for /setadmin [default 123456]: "
 if "%adm_sec%"=="" set "adm_sec=123456"
+:ask_config_port
 set "srv_port="
 set /p "srv_port=Service Port [default 3000]: "
 if "%srv_port%"=="" set "srv_port=3000"
+call :check_port_busy "%srv_port%"
+if "%PORT_BUSY%"=="1" (
+    echo [WARNING] Port %srv_port% is ALREADY used by another application on this Windows machine!
+    goto :ask_config_port
+)
 
 (
 echo PORT=%srv_port%
@@ -770,7 +809,7 @@ if "%IS_RUNNING%"=="1" (
 exit /b 0
 
 :stop_service
-echo [INFO] Stopping SalaryBot background service...
+echo [INFO] Stopping SalaryBot background service (isolated to %INSTALL_DIR% only)...
 schtasks /End /TN "%TASK_NAME%" >nul 2>&1
 if exist "%INSTALL_DIR%\logs\supervisor.pid" (
     set /p SUP_PID=<"%INSTALL_DIR%\logs\supervisor.pid"
@@ -782,11 +821,9 @@ if exist "%INSTALL_DIR%\logs\server.pid" (
     taskkill /F /T /PID !SRV_PID! >nul 2>&1
     del /f /q "%INSTALL_DIR%\logs\server.pid" >nul 2>&1
 )
-call :read_env_port
-for /f "tokens=5" %%p in ('netstat -ano 2^>nul ^| findstr /R ":!CURRENT_PORT! .*LISTENING"') do (
-    taskkill /F /T /PID %%p >nul 2>&1
-)
-echo [OK] SalaryBot service stopped.
+:: Safely terminate only orphaned Node processes whose CommandLine belongs strictly to INSTALL_DIR
+powershell -NoProfile -Command "$dir=[Regex]::Escape('%INSTALL_DIR%'); Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match $dir } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+echo [OK] SalaryBot service stopped cleanly without affecting any other bots or services.
 exit /b 0
 
 :restart_service

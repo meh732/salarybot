@@ -470,9 +470,14 @@ function buildAdminInBotKeyboard(state: AppStateResponse): BotButton[][] {
     ],
     [
       {
-        text: '💾 دریافت فوری فایل بکاپ دیتابیس (.json)',
+        text: '💾 دریافت فایل بکاپ (.json)',
         callbackData: 'adm_download_backup',
         colorVariant: 'teal',
+      },
+      {
+        text: '♻️ بازگردانی بکاپ (.json)',
+        callbackData: 'adm_restore_menu',
+        colorVariant: 'emerald',
       },
     ],
     [
@@ -1365,12 +1370,89 @@ async function executeBroadcast(
   return { ok: true, sentCount: targets.length };
 }
 
+async function sendBackupDocumentToChat(
+  platform: 'telegram' | 'bale',
+  token: string,
+  chatId: string,
+  state: AppStateResponse,
+  customCaption?: string,
+  inlineKeyboard?: BotButton[][]
+): Promise<{ ok: boolean; error?: string }> {
+  await hydrateMissingMediaForBackup(state);
+  const fullPayload = buildFullBackupObject(state);
+  const stats = fullPayload.backupStats;
+  const jsonStr = JSON.stringify(fullPayload);
+  const uploadBuffer = Buffer.from(jsonStr, 'utf-8');
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const fileName = `payroll-db-backup-${dateTag}.json`;
+  const mimeType = 'application/json';
+  const timestamp = nowTimeStr();
+  const fileSizeMb = (uploadBuffer.length / (1024 * 1024)).toFixed(2);
+  const fileSizeLabel =
+    uploadBuffer.length >= 1024 * 1024
+      ? `${toPersianDigitsServer(fileSizeMb)} مگابایت`
+      : `${toPersianDigitsServer((uploadBuffer.length / 1024).toFixed(1))} کیلوبایت`;
+
+  const rawCaption =
+    customCaption ||
+    `📦 بکاپ ۱۰۰٪ کامل دیتابیس سامانه فیش حقوقی\n` +
+      `────────────────────\n` +
+      `📅 زمان: ${new Date().toLocaleDateString('fa-IR')} - ${timestamp}\n` +
+      `👥 پرسنل: ${toPersianDigitsServer(stats.usersCount)} نفر (ادمین‌ها: ${toPersianDigitsServer(stats.adminsCount)})\n` +
+      `🪪 عکس کارت ملی: ${toPersianDigitsServer(stats.nationalCardPhotosCount)} تصویر\n` +
+      `📑 فیش‌های حقوقی: ${toPersianDigitsServer(stats.payslipsCount)} فیش (پیوست PDF/تصویر: ${toPersianDigitsServer(stats.payslipMediaCount)})\n` +
+      `💬 پیام‌ها: ${toPersianDigitsServer(stats.messagesCount)} پیام | حجم: ${fileSizeLabel}\n\n` +
+      `♻️ جهت بازگردانی روی همین سرور یا سرور جدید، کافیست همین فایل .json را در چت ربات ارسال (یا فوروارد) کنید یا در پنل وب بارگذاری نمایید.`;
+
+  const caption = rawCaption.length > 980 ? `${rawCaption.slice(0, 975)}...` : rawCaption;
+  const apiBase = platform === 'telegram' ? 'https://api.telegram.org' : 'https://tapi.bale.ai';
+
+  try {
+    const formData = new FormData();
+    formData.append('chat_id', String(chatId));
+    formData.append('caption', caption);
+    if (inlineKeyboard && inlineKeyboard.length > 0) {
+      formData.append(
+        'reply_markup',
+        JSON.stringify({
+          inline_keyboard: inlineKeyboard.map((row) =>
+            row.map((b) => ({
+              text: b.text,
+              callback_data: b.callbackData || 'main_menu',
+            }))
+          ),
+        })
+      );
+    }
+    const fileBlob = new Blob([uploadBuffer], { type: mimeType });
+    formData.append('document', fileBlob, fileName);
+
+    const res = await fetch(`${apiBase}/bot${token}/sendDocument`, {
+      method: 'POST',
+      body: formData,
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; description?: string };
+    if (res.ok && data && data.ok) {
+      return { ok: true };
+    }
+    return { ok: false, error: data.description || `خطای سرور پیام‌رسان (${res.status})` };
+  } catch (err) {
+    console.error(`Error sending ${platform} backup document to ${chatId}:`, err);
+    return { ok: false, error: err instanceof Error ? err.message : 'خطای شبکه در ارسال فایل بکاپ' };
+  }
+}
+
 async function sendBackupToTelegramAdmin(
   state: AppStateResponse,
   customCaption?: string
 ): Promise<{ ok: boolean; sentCount: number; error?: string }> {
   const tgToken = state.config.telegramBotToken?.trim();
   const baleToken = state.config.baleBotToken?.trim();
+
+  if (!tgToken && !baleToken) {
+    return { ok: false, sentCount: 0, error: 'توکن ربات تلگرام یا بله تنظیم نشده است.' };
+  }
 
   const envAdmins = (process.env.ADMIN_IDS || '')
     .split(',')
@@ -1388,87 +1470,30 @@ async function sendBackupToTelegramAdmin(
     return { ok: false, sentCount: 0, error: 'هیچ آیدی عددی ادمینی برای ارسال بکاپ تعریف نشده است.' };
   }
 
-  await hydrateMissingMediaForBackup(state);
-  const fullPayload = buildFullBackupObject(state);
-  const stats = fullPayload.backupStats;
-  const jsonStr = JSON.stringify(fullPayload);
-  const jsonBuf = Buffer.from(jsonStr, 'utf-8');
-
-  const dateTag = new Date().toISOString().slice(0, 10);
-  const useGzip = jsonBuf.length > 18 * 1024 * 1024;
-  const uploadBuffer = useGzip ? zlib.gzipSync(jsonBuf, { level: 9 }) : jsonBuf;
-  const fileName = useGzip
-    ? `payroll-db-backup-${dateTag}.json.gz`
-    : `payroll-db-backup-${dateTag}.json`;
-  const mimeType = useGzip ? 'application/gzip' : 'application/json';
-  const timestamp = nowTimeStr();
-  const fileSizeMb = (uploadBuffer.length / (1024 * 1024)).toFixed(2);
-  const fileSizeLabel =
-    uploadBuffer.length >= 1024 * 1024
-      ? `${toPersianDigitsServer(fileSizeMb)} مگابایت`
-      : `${toPersianDigitsServer((uploadBuffer.length / 1024).toFixed(1))} کیلوبایت`;
-
-  const caption =
-    customCaption ||
-    `📦 **بکاپ ۱۰۰٪ کامل دیتابیس سامانه فیش حقوقی**\n────────────────────\n📅 زمان بکاپ‌گیری: ${timestamp}\n👥 پرسنل و کاربران: **${toPersianDigitsServer(
-      stats.usersCount
-    )} نفر** (تنظیمات و ادمین‌ها: **${toPersianDigitsServer(stats.adminsCount)}**)\n🪪 عکس کارت ملی ذخیره‌شده: **${toPersianDigitsServer(
-      stats.nationalCardPhotosCount
-    )} تصویر**\n📑 فیش‌های حقوقی ثبت‌شده: **${toPersianDigitsServer(
-      stats.payslipsCount
-    )} فیش** (پیوست PDF/تصویر: **${toPersianDigitsServer(
-      stats.payslipMediaCount
-    )}**)\n💬 تاریخچه پیام‌ها: **${toPersianDigitsServer(
-      stats.messagesCount
-    )} پیام**\n💾 حجم فایل بکاپ${useGzip ? ' (فشرده GZIP)' : ''}: **${fileSizeLabel}**\n\n📌 این بکاپ شامل تمام فیش‌ها، عکس‌های کارت ملی، پیوست‌ها، پیام‌ها و تنظیمات است و برای انتقال به سرور جدید ۱۰۰٪ آماده می‌باشد.`;
-
   let sentCount = 0;
+  let lastError = '';
 
   for (const adminId of adminIds) {
     if (tgToken) {
-      try {
-        const formData = new FormData();
-        formData.append('chat_id', adminId);
-        formData.append('caption', caption);
-        formData.append('parse_mode', 'Markdown');
-        const fileBlob = new Blob([uploadBuffer], { type: mimeType });
-        formData.append('document', fileBlob, fileName);
-
-        const res = await fetch(`https://api.telegram.org/bot${tgToken}/sendDocument`, {
-          method: 'POST',
-          body: formData,
-        });
-        const data = (await res.json()) as { ok?: boolean };
-        if (data && data.ok) sentCount++;
-      } catch (err) {
-        console.error(`Error sending Telegram backup document to ${adminId}:`, err);
-      }
+      const r = await sendBackupDocumentToChat('telegram', tgToken, adminId, state, customCaption);
+      if (r.ok) sentCount++;
+      else if (r.error) lastError = r.error;
     }
 
     if (baleToken) {
-      try {
-        const formData = new FormData();
-        formData.append('chat_id', adminId);
-        formData.append('caption', caption);
-        const fileBlob = new Blob([uploadBuffer], { type: mimeType });
-        formData.append('document', fileBlob, fileName);
-
-        const res = await fetch(`https://tapi.bale.ai/bot${baleToken}/sendDocument`, {
-          method: 'POST',
-          body: formData,
-        });
-        const data = (await res.json()) as { ok?: boolean };
-        if (data && data.ok) sentCount++;
-      } catch (err) {
-        console.error(`Error sending Bale backup document to ${adminId}:`, err);
-      }
+      const r = await sendBackupDocumentToChat('bale', baleToken, adminId, state, customCaption);
+      if (r.ok) sentCount++;
+      else if (r.error) lastError = r.error;
     }
   }
 
-  state.config.lastBackupAt = `${new Date().toLocaleDateString('fa-IR')} - ${nowTimeStr()}`;
-  saveState(state);
+  if (sentCount > 0) {
+    state.config.lastBackupAt = `${new Date().toLocaleDateString('fa-IR')} - ${nowTimeStr()}`;
+    saveState(state);
+    return { ok: true, sentCount };
+  }
 
-  return { ok: sentCount > 0, sentCount };
+  return { ok: false, sentCount: 0, error: lastError || 'ارسال فایل بکاپ به چت ادمین ناموفق بود.' };
 }
 
 function buildYearSelectionKeyboard(state: AppStateResponse, personnelCode: string): BotButton[][] {
@@ -1720,6 +1745,7 @@ function handleBotInteraction(
   else if (rawPayload.includes('🪪 صف کارت ملی')) payload = 'adm_queue';
   else if (rawPayload.includes('📤 آپلود فیش') || rawPayload.startsWith('📤 بارگذاری')) payload = 'adm_upload_menu';
   else if (rawPayload.includes('💾 دریافت بکاپ') || rawPayload === '/backup' || rawPayload === 'backup') payload = 'adm_download_backup';
+  else if (rawPayload.includes('♻️ بازگردانی بکاپ') || rawPayload === '/restore' || rawPayload === 'restore') payload = 'adm_restore_menu';
 
   const masterSecret = (state.config.adminSecretCode || process.env.ADMIN_SECRET || '123456').trim();
 
@@ -2313,19 +2339,39 @@ function hasAnyAdminDefined(state: AppStateResponse): boolean {
         pushBotMsg('⛔ دسترسی به دریافت بکاپ دیتابیس فقط مختص مدیران کل سازمان می‌باشد.');
         return { user, messages: chat };
       }
-      pushUserMsg('💾 درخواست دریافت فوری فایل بکاپ دیتابیس (.json)');
-      const activeCount = state.users.filter((u) => !u.isAdmin).length;
-      const payslipCount = state.payslips.length;
+      user.adminSession.step = 'idle';
+      pushUserMsg('💾 درخواست دریافت فوری فایل بکاپ کامل دیتابیس (.json)');
+      const stats = computeBackupStats(state);
       pushBotMsg(
-        `📦 **تولید و ارسال فایل کامل بکاپ دیتابیس سامانه (.json)**\n────────────────────\n• وضعیت: **۱۰۰٪ کامل، فشرده و استاندارد**\n• تعداد پرسنل: **${toPersianDigitsServer(activeCount)} نفر**\n• تعداد فیش‌های ثبت‌شده: **${toPersianDigitsServer(payslipCount)} فیش**\n• تاریخ ایجاد: ${new Date().toLocaleDateString('fa-IR')} - ${nowTimeStr()}\n\n✅ فایل سند بکاپ به صورت مستقیم برای شما ارسال گردید.\nهمچنین می‌توانید با کلیک روی لینک زیر، فایل بکاپ را مستقیماً در مرورگر دانلود نمایید:\n[⬇️ دانلود فایل JSON بکاپ](/api/database/export)\n\n📌 *نکته جهت بازگردانی:* در صورت نیاز به بازگردانی، کافیست همین فایل \`.json\` را در چت برای ربات ارسال نمایید یا در بخش تنظیمات پنل وب آپلود فرمایید.`,
-        [
-          [
-            { text: '👑 بازگشت به پنل مدیریت کل', callbackData: 'adm_panel', colorVariant: 'amber' },
-            { text: '📄 مشاهده منوی پرسنلی', callbackData: 'main_menu', colorVariant: 'emerald' },
-          ],
-        ]
+        `📦 فایل کامل بکاپ دیتابیس سامانه (.json) آماده و به چت ادمین ارسال شد.\n────────────────────\n• پرسنل: ${toPersianDigitsServer(
+          stats.usersCount
+        )} نفر | عکس کارت ملی: ${toPersianDigitsServer(
+          stats.nationalCardPhotosCount
+        )}\n• فیش‌های حقوقی: ${toPersianDigitsServer(
+          stats.payslipsCount
+        )} فیش | پیوست‌ها: ${toPersianDigitsServer(
+          stats.payslipMediaCount
+        )}\n• پیام‌ها: ${toPersianDigitsServer(
+          stats.messagesCount
+        )} پیام\n• زمان: ${new Date().toLocaleDateString('fa-IR')} - ${nowTimeStr()}\n\n♻️ برای بازگردانی در همین بات یا بات سرور جدید، کافیست فایل .json را در چت ربات ارسال کنید.`,
+        buildAdminInBotKeyboard(state)
       );
       sendBackupToTelegramAdmin(state).catch(console.error);
+      return { user, messages: chat };
+    }
+
+    // 8.7. In-Bot Backup Restore Prompt (`adm_restore_menu`, `/restore`)
+    if (payload === 'adm_restore_menu' || payload === '/restore') {
+      if (!isUserAdmin) {
+        pushBotMsg('⛔ دسترسی به بازگردانی بکاپ دیتابیس فقط مختص مدیران کل سازمان می‌باشد.');
+        return { user, messages: chat };
+      }
+      user.adminSession.step = 'awaiting_backup_restore';
+      pushUserMsg('♻️ درخواست بازگردانی دیتابیس از فایل بکاپ (.json)');
+      pushBotMsg(
+        `♻️ بازگردانی کامل دیتابیس از داخل ربات\n────────────────────\nلطفاً فایل بکاپ کامل با پسوند .json (مانند payroll-db-backup-....json) را همین الان از طریق گیره کاغذ (📎) برای ربات ارسال یا فوروارد کنید.\n\n✅ پس از دریافت فایل، تمام پرسنل، عکس‌های کارت ملی، فیش‌های حقوقی، فایل‌های PDF/تصویر، پیام‌ها و تنظیمات به صورت ۱۰۰٪ کامل بازگردانی خواهند شد.`,
+        [[{ text: '👑 بازگشت به پنل مدیریت کل', callbackData: 'adm_panel', colorVariant: 'amber' }]]
+      );
       return { user, messages: chat };
     }
 
@@ -4501,6 +4547,7 @@ console.log("🚀 Payroll Bot (with Full In-Bot Admin Panel /admin) Started for:
             { command: 'start', description: 'شروع ربات و مشاهده منوی اصلی' },
             { command: 'admin', description: 'پنل مدیریت کل درون ربات (مختص مدیران)' },
             { command: 'backup', description: 'دریافت فوری فایل کامل بکاپ دیتابیس (.json)' },
+            { command: 'restore', description: 'بازگردانی کامل دیتابیس از فایل بکاپ (.json)' },
             { command: 'help', description: 'راهنما و پشتیبانی منابع انسانی' },
           ],
         }),
@@ -4684,17 +4731,21 @@ console.log("🚀 Payroll Bot (with Full In-Bot Admin Panel /admin) Started for:
       return true;
     }
 
-    // 2. Document upload (Excel spreadsheet, PDF payslip, or JSON/GZIP database backup)
+    // 2. Document upload (Excel spreadsheet, PDF payslip, or JSON database backup)
     if (msg.document) {
       const fileName = (doc.file_name || 'document').toLowerCase();
       const isExcel = fileName.endsWith('.xlsx') || fileName.endsWith('.xls') || fileName.endsWith('.csv');
       const isPdf = fileName.endsWith('.pdf');
-      const isJsonBackup =
+      const isImage = docIsImage;
+      const hasJsonOrGzHint =
         fileName.endsWith('.json') ||
         fileName.endsWith('.json.gz') ||
         fileName.endsWith('.gz') ||
         (doc.mime_type && (doc.mime_type.includes('json') || doc.mime_type.includes('gzip')));
-      const isImage = docIsImage;
+      const maybeJsonRestore =
+        hasJsonOrGzHint ||
+        (!isExcel && !isPdf && !isImage && botUser.adminSession?.step === 'awaiting_backup_restore') ||
+        (!isExcel && !isPdf && !isImage);
 
       if (!isUserAdmin) {
         await fetch(`${apiBase}/bot${token}/sendMessage`, {
@@ -4713,22 +4764,37 @@ console.log("🚀 Payroll Bot (with Full In-Bot Admin Panel /admin) Started for:
         const fileRes = await fetch(`${apiBase}/bot${token}/getFile?file_id=${doc.file_id}`);
         const fileData = (await fileRes.json()) as { ok?: boolean; result?: { file_path: string } };
         if (!fileData.ok || !fileData.result?.file_path) {
-          throw new Error('دریافت فایل از سرور پیام‌رسان ناموفق بود.');
+          throw new Error('دریافت مشخصات فایل از سرور پیام‌رسان ناموفق بود.');
         }
 
         const fp = fileData.result.file_path;
         const dlUrl = fp.startsWith('http') ? fp : `${apiBase}/file/bot${token}/${fp}`;
         const dlRes = await fetch(dlUrl);
+        if (!dlRes.ok) {
+          throw new Error(`دانلود فایل از سرور پیام‌رسان ناموفق بود (${dlRes.status}).`);
+        }
         const arrayBuf = await dlRes.arrayBuffer();
         const nodeBuf = Buffer.from(arrayBuf);
         const timestamp = nowTimeStr();
 
-        // 2.1. Handle Full JSON or GZIP (.json.gz) Database Backup File Upload
-        if (isJsonBackup) {
+        const isGzipBuffer = nodeBuf.length >= 2 && nodeBuf[0] === 0x1f && nodeBuf[1] === 0x8b;
+        let decodedJsonCandidate = '';
+        if (maybeJsonRestore) {
           try {
-            const isGzip = nodeBuf.length >= 2 && nodeBuf[0] === 0x1f && nodeBuf[1] === 0x8b;
-            const rawJson = (isGzip ? zlib.gunzipSync(nodeBuf) : nodeBuf).toString('utf-8');
-            const restored = JSON.parse(rawJson) as Partial<AppStateResponse>;
+            decodedJsonCandidate = (isGzipBuffer ? zlib.gunzipSync(nodeBuf) : nodeBuf)
+              .toString('utf-8')
+              .replace(/^\uFEFF/, '')
+              .trim();
+          } catch {
+            decodedJsonCandidate = '';
+          }
+        }
+        const looksLikeJsonObject = decodedJsonCandidate.startsWith('{');
+
+        // 2.1. Handle Full JSON Database Backup File Upload (also supports legacy gzip if uploaded)
+        if (hasJsonOrGzHint || (maybeJsonRestore && looksLikeJsonObject)) {
+          try {
+            const restored = JSON.parse(decodedJsonCandidate) as Partial<AppStateResponse>;
             if (
               restored &&
               typeof restored === 'object' &&
@@ -4737,13 +4803,55 @@ console.log("🚀 Payroll Bot (with Full In-Bot Admin Panel /admin) Started for:
                 Array.isArray(restored.personnelDirectory) ||
                 restored.config)
             ) {
+              const activePlatformToken = token.trim();
+              const currentAdminMessengerId = botUser.messengerId;
+              const currentAdminUsername = botUser.username;
+
               const { stats } = applyRestoredBackupObject(state, restored);
+
+              // Preserve active polling bot token on this platform so restoring from another bot doesn't disconnect this chat
+              if (activePlatformToken) {
+                if (platform === 'telegram') state.config.telegramBotToken = activePlatformToken;
+                else state.config.baleBotToken = activePlatformToken;
+              }
+              if (!Array.isArray(state.config.adminMessengerIds)) {
+                state.config.adminMessengerIds = [];
+              }
+              if (currentAdminMessengerId && !state.config.adminMessengerIds.includes(currentAdminMessengerId)) {
+                state.config.adminMessengerIds.push(currentAdminMessengerId);
+              }
+
+              let restoredAdmin = state.users.find(
+                (u) => u.messengerId === currentAdminMessengerId && u.platform === platform
+              );
+              if (!restoredAdmin) {
+                restoredAdmin = {
+                  ...botUser,
+                  isAdmin: true,
+                  isChannelMember: true,
+                  verificationStatus: 'approved',
+                  isActive: true,
+                };
+                state.users.unshift(restoredAdmin);
+              } else {
+                restoredAdmin.isAdmin = true;
+                restoredAdmin.isChannelMember = true;
+                restoredAdmin.verificationStatus = 'approved';
+                restoredAdmin.isActive = true;
+                if (currentAdminUsername) restoredAdmin.username = currentAdminUsername;
+              }
+              restoredAdmin.adminSession = {
+                ...(restoredAdmin.adminSession || {}),
+                step: 'idle',
+              };
+              saveState(state);
+
               await fetch(`${apiBase}/bot${token}/sendMessage`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   chat_id: msg.chat.id,
-                  text: `✅ دیتابیس سامانه ۱۰۰٪ از فایل بکاپ بازگردانی شد!\n────────────────────\n• پرسنل و کاربران: ${toPersianDigitsServer(stats.usersCount)} نفر\n• تصاویر کارت ملی: ${toPersianDigitsServer(stats.nationalCardPhotosCount)} عکس\n• فیش‌های حقوقی: ${toPersianDigitsServer(stats.payslipsCount)} فیش\n• پیوست‌های PDF/تصویر فیش: ${toPersianDigitsServer(stats.payslipMediaCount)} فایل\n• تاریخچه پیام‌ها: ${toPersianDigitsServer(stats.messagesCount)} پیام\n\nتمام اطلاعات، عکس‌ها و تنظیمات هم‌اکنون فعال هستند.`,
+                  text: `✅ دیتابیس سامانه ۱۰۰٪ از فایل بکاپ بازگردانی شد!\n────────────────────\n• پرسنل و کاربران: ${toPersianDigitsServer(stats.usersCount)} نفر\n• تصاویر کارت ملی: ${toPersianDigitsServer(stats.nationalCardPhotosCount)} عکس\n• فیش‌های حقوقی: ${toPersianDigitsServer(stats.payslipsCount)} فیش\n• پیوست‌های PDF/تصویر فیش: ${toPersianDigitsServer(stats.payslipMediaCount)} فایل\n• تاریخچه پیام‌ها: ${toPersianDigitsServer(stats.messagesCount)} پیام\n\nتمام اطلاعات، عکس‌ها و تنظیمات هم‌اکنون روی این ربات و پنل وب فعال هستند.`,
                   reply_markup: {
                     inline_keyboard: buildAdminInBotKeyboard(state).map((row) =>
                       row.map((b) => ({ text: b.text, callback_data: b.callbackData || 'main_menu' }))
@@ -4753,8 +4861,13 @@ console.log("🚀 Payroll Bot (with Full In-Bot Admin Panel /admin) Started for:
               });
               return true;
             }
+            if (hasJsonOrGzHint || botUser.adminSession?.step === 'awaiting_backup_restore') {
+              throw new Error('ساختار فایل بکاپ معتبر نیست.');
+            }
           } catch {
-            throw new Error('فایل بکاپ ارسالی معتبر نیست و ساختار JSON یا JSON.GZ دیتابیس را ندارد.');
+            if (hasJsonOrGzHint || botUser.adminSession?.step === 'awaiting_backup_restore') {
+              throw new Error('فایل بکاپ ارسالی معتبر نیست و ساختار استاندارد JSON دیتابیس را ندارد.');
+            }
           }
         }
 
@@ -5116,11 +5229,76 @@ console.log("🚀 Payroll Bot (with Full In-Bot Admin Panel /admin) Started for:
         }
 
         const token = platform === 'telegram' ? state.config.telegramBotToken : state.config.baleBotToken;
+        const apiBase = platform === 'telegram' ? 'https://api.telegram.org' : 'https://tapi.bale.ai';
+
+        // Acknowledge callback queries promptly so messenger client stops showing spinner
+        if (update?.callback_query?.id && token) {
+          fetch(`${apiBase}/bot${token}/answerCallbackQuery`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ callback_query_id: update.callback_query.id }),
+          }).catch(() => {});
+        }
 
         // Check if incoming update has a document or photo attachment
         if (token && (msg.document || (msg.photo && Array.isArray(msg.photo) && msg.photo.length > 0))) {
           const handled = await handleTelegramIncomingDocumentOrPhoto(platform, token, botUser, msg);
           if (handled) return;
+        }
+
+        // Direct in-bot backup download: send ONE complete .json document straight to this chat with no duplicate text
+        const trimmedInput = String(textOrData || '').trim();
+        const isBackupDownloadCmd =
+          trimmedInput === 'adm_download_backup' ||
+          trimmedInput === '/backup' ||
+          trimmedInput === 'backup' ||
+          trimmedInput.includes('💾 دریافت بکاپ') ||
+          trimmedInput.includes('💾 دریافت فایل بکاپ');
+
+        if (token && isBackupDownloadCmd && (Boolean(botUser.isAdmin) || checkIsAdmin)) {
+          botUser.adminSession = { ...(botUser.adminSession || {}), step: 'idle' };
+          const docRes = await sendBackupDocumentToChat(
+            platform,
+            token,
+            String(msg.chat.id),
+            state,
+            undefined,
+            buildAdminInBotKeyboard(state)
+          );
+
+          if (!state.messagesByUser[botUser.id]) state.messagesByUser[botUser.id] = [];
+          const timestamp = nowTimeStr();
+          state.messagesByUser[botUser.id].push({
+            id: `msg-u-bkp-${Date.now()}`,
+            userId: botUser.id,
+            sender: 'user',
+            text: '💾 درخواست دریافت فایل بکاپ (.json)',
+            timestamp,
+          });
+
+          if (docRes.ok) {
+            state.config.lastBackupAt = `${new Date().toLocaleDateString('fa-IR')} - ${timestamp}`;
+            state.messagesByUser[botUser.id].push({
+              id: `msg-b-bkp-${Date.now()}`,
+              userId: botUser.id,
+              sender: 'bot',
+              text: '📦 فایل بکاپ ۱۰۰٪ کامل (.json) مستقیماً در چت ارسال شد.',
+              timestamp,
+              inlineKeyboard: buildAdminInBotKeyboard(state),
+            });
+            saveState(state);
+          } else {
+            await fetch(`${apiBase}/bot${token}/sendMessage`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                chat_id: msg.chat.id,
+                text: `❌ ارسال فایل بکاپ در ربات ناموفق بود: ${docRes.error || 'خطای نامشخص'}\nمی‌توانید بکاپ را از پنل وب نیز دریافت نمایید.`,
+              }),
+            });
+            saveState(state);
+          }
+          return;
         }
 
         const prevMsgIds = new Set((state.messagesByUser[botUser.id] || []).map((m) => m.id));
@@ -5233,7 +5411,7 @@ console.log("🚀 Payroll Bot (with Full In-Bot Admin Panel /admin) Started for:
     }
   }
 
-  let lastAutoBackupTime = 0;
+  let lastAutoBackupTime = Date.now();
 
   async function checkPeriodicAutoBackup() {
     if (!state.config.autoBackupEnabled) return;
@@ -5243,14 +5421,16 @@ console.log("🚀 Payroll Bot (with Full In-Bot Admin Panel /admin) Started for:
 
     if (now - lastAutoBackupTime >= intervalMs) {
       lastAutoBackupTime = now;
-      console.log(`⏰ Triggering automated periodic backup to Telegram Admin Chat (Interval: ${intervalHours}h)...`);
+      console.log(`⏰ Triggering automated periodic backup to Admin Chat (Interval: ${intervalHours}h)...`);
       await sendBackupToTelegramAdmin(
         state,
-        `⏰ **ارسال خودکار و دوره‌ای بکاپ دیتابیس سامانه فیش حقوقی**\n────────────────────\n• بازه زمانی: هر **${toPersianDigitsServer(
-          intervalHours
-        )} ساعت**\n• تاریخ و زمان: ${new Date().toLocaleDateString('fa-IR')} - ${nowTimeStr()}\n• پرسنل: **${toPersianDigitsServer(
-          state.users.filter((u) => !u.isAdmin).length
-        )} نفر**\n• فیش‌های حقوقی: **${toPersianDigitsServer(state.payslips.length)} فیش**\n\n📌 این فایل بکاپ ۱۰۰٪ کامل، فشرده و کم‌حجم است.`
+        `⏰ ارسال خودکار و دوره‌ای بکاپ دیتابیس سامانه فیش حقوقی\n` +
+          `────────────────────\n` +
+          `• بازه زمانی: هر ${toPersianDigitsServer(intervalHours)} ساعت\n` +
+          `• تاریخ و زمان: ${new Date().toLocaleDateString('fa-IR')} - ${nowTimeStr()}\n` +
+          `• پرسنل: ${toPersianDigitsServer(state.users.filter((u) => !u.isAdmin).length)} نفر\n` +
+          `• فیش‌های حقوقی: ${toPersianDigitsServer(state.payslips.length)} فیش\n\n` +
+          `♻️ جهت بازگردانی، کافیست همین فایل .json را در چت ربات ارسال کنید.`
       );
     }
   }
