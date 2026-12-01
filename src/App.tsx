@@ -343,7 +343,7 @@ export default function App() {
     }
   };
 
-  const handleSendBackupNow = async () => {
+  const handleSendBackupNow = async (): Promise<{ ok: boolean; message: string }> => {
     try {
       const res = await fetch('/api/database/send-backup', {
         method: 'POST',
@@ -352,27 +352,73 @@ export default function App() {
       const data = await res.json();
       if (data.ok && data.state) {
         setState(data.state);
+        return {
+          ok: true,
+          message: data.message || 'فایل بکاپ کامل با موفقیت به چت تلگرام/بله ادمین ارسال شد.',
+        };
       }
+      return {
+        ok: false,
+        message: data.error || 'خطا در ارسال فایل بکاپ به ادمین.',
+      };
     } catch (err) {
-      console.error('Error sending backup:', err);
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'خطای ارتباط با سرور هنگام ارسال بکاپ',
+      };
     }
   };
 
-  const handleRestoreDatabase = async (file: File) => {
+  const handleRestoreDatabase = async (file: File): Promise<{ ok: boolean; message: string }> => {
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
+      const isGz = file.name.toLowerCase().endsWith('.gz');
+      let bodyPayload: string;
+
+      if (isGz) {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = '';
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+        }
+        bodyPayload = JSON.stringify({ gzipBase64: btoa(binary) });
+      } else {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        bodyPayload = JSON.stringify(parsed);
+      }
+
       const res = await fetch('/api/database/restore', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(parsed),
+        body: bodyPayload,
       });
       const data = await res.json();
-      if (data.ok && data.state) {
+      if (res.ok && data.ok && data.state) {
+        if (data.panelToken) {
+          localStorage.setItem(PANEL_TOKEN_STORAGE_KEY, data.panelToken);
+          setAuthRequired(true);
+          setIsAuthenticated(true);
+        }
         setState(data.state);
+        return {
+          ok: true,
+          message: data.message || 'دیتابیس با موفقیت ۱۰۰٪ بازگردانی شد!',
+        };
       }
+      return {
+        ok: false,
+        message: data.error || 'فایل بکاپ معتبر نیست یا بازگردانی ناموفق بود.',
+      };
     } catch (err) {
-      console.error('Error restoring database:', err);
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `خطا در خواندن یا بازگردانی فایل بکاپ: ${err.message}`
+            : 'فایل انتخاب‌شده معتبر نیست.',
+      };
     }
   };
 
@@ -771,6 +817,7 @@ export default function App() {
         {activeSection === 'settings' && (
           <BotSettingsPanel
             config={state.config}
+            appState={state}
             onSaveConfig={handleSaveConfig}
             onWipeDatabase={handleWipeDatabase}
             onSendBackupNow={handleSendBackupNow}

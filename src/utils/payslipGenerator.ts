@@ -710,14 +710,19 @@ export async function parsePdfPayrollFile(
   });
 
   try {
+    const token =
+      typeof window !== 'undefined' ? localStorage.getItem('salarybot_panel_token') || '' : '';
     const res = await fetch('/api/payslips/parse-pdf', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'x-panel-token': token } : {}),
+      },
       body: JSON.stringify({
         pdfDataUrl: dataUrl,
         fileName: file.name,
-        defaultYear,
-        defaultMonth,
+        year: defaultYear,
+        month: defaultMonth,
       }),
     });
     if (res.ok) {

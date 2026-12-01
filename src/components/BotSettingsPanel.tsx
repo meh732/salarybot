@@ -27,20 +27,22 @@ import {
   UserCheck,
   Zap,
 } from 'lucide-react';
-import { BotConfig } from '../types/payroll';
+import { AppStateResponse, BotConfig } from '../types/payroll';
 import { toPersianDigits } from '../utils/payslipGenerator';
 import { GlassButton } from './GlassButton';
 
 interface BotSettingsPanelProps {
   config: BotConfig;
+  appState?: AppStateResponse;
   onSaveConfig: (newConfig: Partial<BotConfig>) => Promise<void>;
   onWipeDatabase?: (factoryReset?: boolean) => Promise<void>;
-  onSendBackupNow?: () => Promise<void>;
-  onRestoreDatabase?: (file: File) => Promise<void>;
+  onSendBackupNow?: () => Promise<{ ok: boolean; message: string } | void>;
+  onRestoreDatabase?: (file: File) => Promise<{ ok: boolean; message: string } | void>;
 }
 
 export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
   config,
+  appState,
   onSaveConfig,
   onWipeDatabase,
   onSendBackupNow,
@@ -58,6 +60,9 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingPlatform, setTestingPlatform] = useState<'telegram' | 'bale' | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [dbFeedback, setDbFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [isRestoring, setIsRestoring] = useState<boolean>(false);
+  const [isSendingBackup, setIsSendingBackup] = useState<boolean>(false);
 
   // Linux Installer Generator State
   const [githubRepoUrl, setGithubRepoUrl] = useState<string>(
@@ -110,6 +115,15 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
     );
   };
 
+  const getPanelAuthHeaders = (): Record<string, string> => {
+    const token =
+      typeof window !== 'undefined' ? localStorage.getItem('salarybot_panel_token') || '' : '';
+    return {
+      'Content-Type': 'application/json',
+      ...(token ? { 'x-panel-token': token } : {}),
+    };
+  };
+
   const handleTestConnection = async (platform: 'telegram' | 'bale') => {
     setTestingPlatform(platform);
     setTestResult(null);
@@ -117,7 +131,7 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
     try {
       const res = await fetch('/api/bot/test-connection', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getPanelAuthHeaders(),
         body: JSON.stringify({ platform, token }),
       });
       const data = await res.json();
@@ -145,7 +159,7 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
     try {
       const res = await fetch('/api/bot/set-webhook', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getPanelAuthHeaders(),
         body: JSON.stringify({ platform, token }),
       });
       const data = await res.json();
@@ -164,11 +178,19 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
   const installerDownloadUrl = `/api/bot/export-linux-installer?repo=${encodeURIComponent(
     githubRepoUrl
   )}&dir=${encodeURIComponent(linuxInstallDir)}&port=${encodeURIComponent(linuxPort)}`;
+  const windowsInstallerDownloadUrl = `/api/bot/export-windows-installer?repo=${encodeURIComponent(
+    githubRepoUrl
+  )}`;
 
   const interactiveMenuCmd = `bash <(curl -Ls https://raw.githubusercontent.com/meh732/salarybot/main/install.sh)`;
   const oneLineInstallCmd = `bash <(curl -Ls https://raw.githubusercontent.com/meh732/salarybot/main/install.sh) install`;
   const oneLineUpdateCmd = `bash <(curl -Ls https://raw.githubusercontent.com/meh732/salarybot/main/install.sh) update`;
   const oneLineUninstallCmd = `bash <(curl -Ls https://raw.githubusercontent.com/meh732/salarybot/main/install.sh) uninstall`;
+
+  const winOneLineMenuCmd = `curl -Ls https://raw.githubusercontent.com/meh732/salarybot/main/install.bat -o "%TEMP%\\salarybot-install.bat" && "%TEMP%\\salarybot-install.bat"`;
+  const winOneLineInstallCmd = `curl -Ls https://raw.githubusercontent.com/meh732/salarybot/main/install.bat -o "%TEMP%\\salarybot-install.bat" && "%TEMP%\\salarybot-install.bat" install`;
+  const winOneLineUpdateCmd = `salarybot update`;
+  const winOneLineCliCmd = `salarybot`;
 
   return (
     <div className="space-y-6">
@@ -198,7 +220,7 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
             }`}
           >
             <Terminal className="w-4 h-4" />
-            <span>۲. پنل نصاب لینوکس از گیت‌هاب</span>
+            <span>۲. نصاب لینوکس و ویندوز (CMD)</span>
           </button>
 
           <button
@@ -211,18 +233,26 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
             }`}
           >
             <Database className="w-4 h-4" />
-            <span>۳. خام‌سازی دیتابیس، بکاپ اتومات تلگرام و بازگردانی</span>
+            <span>۳. بکاپ ۱۰۰٪ کامل، انتقال سرور و بازگردانی</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <a
+            href={windowsInstallerDownloadUrl}
+            download="install.bat"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-semibold hover:bg-sky-500/30 transition-colors"
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            <span>دانلود نصاب ویندوز (install.bat)</span>
+          </a>
           <a
             href={installerDownloadUrl}
             download="install.sh"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-semibold hover:bg-emerald-500/30 transition-colors"
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>دانلود اسکریپت لینوکس (install.sh)</span>
+            <span>دانلود نصاب لینوکس (install.sh)</span>
           </a>
           <a
             href="/api/bot/export-cloudflare-worker"
@@ -230,7 +260,7 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-xs font-semibold hover:bg-cyan-500/30 transition-colors"
           >
             <Cloud className="w-3.5 h-3.5" />
-            <span>دانلود اسکریپت کلودفلر</span>
+            <span>اسکریپت کلودفلر</span>
           </a>
         </div>
       </div>
@@ -781,6 +811,78 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
             </div>
           </div>
 
+          {/* WINDOWS CMD ONE-LINE INSTALL & REBOOT AUTO-START SECTION */}
+          <div className="bg-slate-950/90 border-2 border-sky-500/40 rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-sky-300 flex items-center gap-2">
+                  <Terminal className="w-5 h-5 text-sky-400" />
+                  <span>نصب و اجرای دائمی روی ویندوز از طریق CMD (فعال‌سازی خودکار پس از ریستارت ویندوز)</span>
+                </h3>
+                <p className="text-xs text-slate-300 mt-1">
+                  کافیست CMD ویندوز را (ترجیحاً Run as Administrator) باز کرده و یکی از دستورات زیر را اجرا کنید تا سرویس پس‌زمینه بدون پنجره مزاحم، دستور جهانی <code>salarybot</code> و اجرای خودکار با ریستارت ویندوز (Task Scheduler) فعال شوند:
+                </p>
+              </div>
+              <a
+                href={windowsInstallerDownloadUrl}
+                download="install.bat"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500/25 border border-sky-400/50 text-sky-100 text-xs font-bold hover:bg-sky-500/35 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>دانلود فایل install.bat</span>
+              </a>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              <div className="bg-slate-900 border border-sky-500/30 rounded-xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-sky-300">
+                    ۱. دستور تک‌خطی نصب و راه‌اندازی کامل در CMD ویندوز:
+                  </span>
+                  <GlassButton
+                    variant="sky"
+                    size="sm"
+                    onClick={() => copyToClipboard(winOneLineInstallCmd, 'win_install')}
+                  >
+                    {copiedKey === 'win_install' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === 'win_install' ? 'کپی شد' : 'کپی دستور'}</span>
+                  </GlassButton>
+                </div>
+                <pre className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-[11px] font-mono text-sky-200 overflow-x-auto dir-ltr text-left">
+                  {winOneLineInstallCmd}
+                </pre>
+              </div>
+
+              <div className="bg-slate-900 border border-emerald-500/30 rounded-xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-emerald-300">
+                    ۲. اجرای منوی مدیریت کامل ویندوز در CMD:
+                  </span>
+                  <GlassButton
+                    variant="emerald"
+                    size="sm"
+                    onClick={() => copyToClipboard(winOneLineMenuCmd, 'win_menu')}
+                  >
+                    {copiedKey === 'win_menu' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === 'win_menu' ? 'کپی شد' : 'کپی دستور'}</span>
+                  </GlassButton>
+                </div>
+                <pre className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-[11px] font-mono text-emerald-200 overflow-x-auto dir-ltr text-left">
+                  {winOneLineMenuCmd}
+                </pre>
+              </div>
+            </div>
+
+            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 text-xs text-slate-300 flex flex-wrap items-center gap-2 justify-between">
+              <div>
+                ⚡ پس از نصب روی ویندوز، در هر پنجره CMD کافیست بنویسید: <code className="text-emerald-300 font-bold">{winOneLineCliCmd}</code> (یا دستورات مستقیم <code className="text-sky-300">salarybot start</code> / <code className="text-amber-300">salarybot restart</code> / <code className="text-indigo-300">{winOneLineUpdateCmd}</code>)
+              </div>
+              <span className="text-[11px] text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 rounded-full">
+                ✅ اجرای خودکار در ریستارت ویندوز (Boot Trigger + Watchdog)
+              </span>
+            </div>
+          </div>
+
           {/* Simulated Terminal Preview of the Linux Panel (100% Pure English LTR for SSH Terminals) */}
           <div
             dir="ltr"
@@ -852,12 +954,15 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
               <div>
                 <span className="text-emerald-400">10.</span> View Live Service Logs (journalctl)
               </div>
+              <div>
+                <span className="text-emerald-400">11.</span> Change Web Panel Login Username &amp; Password
+              </div>
             </div>
             <div className="text-cyan-400 font-bold">
               +--------------------------------------------------------------------+
             </div>
             <div className="text-slate-400 pt-1">
-              Please enter your selection [0-10]: _
+              Please enter your selection [0-11]: _
             </div>
           </div>
         </div>
@@ -867,12 +972,76 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
           <div className="border-b border-slate-800 pb-4">
             <h2 className="text-lg font-bold text-white flex items-center gap-2">
               <Database className="w-5 h-5 text-amber-400" />
-              <span>مدیریت کامل دیتابیس، خام‌سازی، بکاپ‌گیری اتوماتیک تلگرام و بازگردانی</span>
+              <span>بکاپ‌گیری ۱۰۰٪ کامل تمامی بخش‌ها (فیش‌ها، عکس‌های کارت ملی، پیوست‌ها و تنظیمات) و انتقال سرور</span>
             </h2>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              تنظیم ارسال خودکار فایل بکاپ کامل و کم‌حجم به چت تلگرام/بله ادمین، بازگردانی ۱۰۰٪ دیتابیس و امکان خام‌سازی صفر تا صد
+              فایل بکاپ شامل ۱۰۰٪ اطلاعات تمام بخش‌ها (فیش‌های حقوقی، فایل‌های PDF و تصاویر ضمیمه، تصاویر کارت ملی ارسالی کاربران، لیست پرسنل، تاریخچه چت‌ها، ادمین‌ها و تنظیمات) است تا هنگام انتقال به سرور جدید (لینوکس یا ویندوز) همه چیز دقیقاً بدون کم و کاست بازگردانی شود.
             </p>
           </div>
+
+          {dbFeedback && (
+            <div
+              className={`rounded-xl p-3.5 text-xs sm:text-sm border flex items-center gap-2 ${
+                dbFeedback.ok
+                  ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+                  : 'bg-rose-950/70 border-rose-500/40 text-rose-200'
+              }`}
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{dbFeedback.text}</span>
+            </div>
+          )}
+
+          {/* Live 100% Backup Coverage Strip */}
+          {appState && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 bg-slate-950/80 border border-slate-800 rounded-2xl p-3.5">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+                <div className="text-[11px] text-slate-400">پرسنل و کاربران</div>
+                <div className="text-sm font-extrabold text-white mt-0.5 tabular-nums">
+                  {toPersianDigits(appState.users.filter((u) => !u.isAdmin).length)} نفر
+                </div>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+                <div className="text-[11px] text-slate-400">عکس‌های کارت ملی</div>
+                <div className="text-sm font-extrabold text-amber-300 mt-0.5 tabular-nums">
+                  {toPersianDigits(appState.users.filter((u) => Boolean(u.nationalCardImageUrl)).length)} عکس
+                </div>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+                <div className="text-[11px] text-slate-400">کل فیش‌های حقوقی</div>
+                <div className="text-sm font-extrabold text-emerald-300 mt-0.5 tabular-nums">
+                  {toPersianDigits(appState.payslips.length)} فیش
+                </div>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+                <div className="text-[11px] text-slate-400">PDF/عکس ضمیمه فیش</div>
+                <div className="text-sm font-extrabold text-cyan-300 mt-0.5 tabular-nums">
+                  {toPersianDigits(
+                    appState.payslips.filter((p) => Boolean(p.customPdfUrl || p.customImageUrl)).length
+                  )}{' '}
+                  فایل
+                </div>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+                <div className="text-[11px] text-slate-400">دفترچه پرسنلی</div>
+                <div className="text-sm font-extrabold text-indigo-300 mt-0.5 tabular-nums">
+                  {toPersianDigits(appState.personnelDirectory.length)} رکورد
+                </div>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+                <div className="text-[11px] text-slate-400">تاریخچه پیام و اعلانات</div>
+                <div className="text-sm font-extrabold text-violet-300 mt-0.5 tabular-nums">
+                  {toPersianDigits(
+                    Object.values(appState.messagesByUser || {}).reduce(
+                      (acc, list) => acc + (Array.isArray(list) ? list.length : 0),
+                      0
+                    )
+                  )}{' '}
+                  پیام
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Box 1: Automatic Scheduled Backup to Telegram Admin Chat */}
@@ -880,10 +1049,10 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                 <h3 className="text-sm font-bold text-cyan-300 flex items-center gap-2">
                   <UploadCloud className="w-4 h-4 text-cyan-400" />
-                  <span>۱. ارسال خودکار و دوره‌ای بکاپ به چت تلگرام ادمین</span>
+                  <span>۱. دریافت فایل بکاپ ۱۰۰٪ و ارسال خودکار به تلگرام ادمین</span>
                 </h3>
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-                  فایل ۱۰۰٪ کامل و فشرده
+                  شامل تمام عکس‌ها و PDFها
                 </span>
               </div>
 
@@ -894,7 +1063,7 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
                       ارسال خودکار بکاپ به تلگرام/بله ادمین:
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      هر چند ساعت، فایل بکاپ <code className="text-cyan-300">payroll-db.json</code> مستقیماً به چت ادمین پیام‌رسانی می‌شود.
+                      هر چند ساعت، فایل کامل بکاپ شامل فیش‌ها، عکس‌های کارت ملی و تنظیمات به چت ادمین ارسال می‌شود.
                     </div>
                   </div>
                   <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -951,10 +1120,21 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
                     type="button"
                     variant="cyan"
                     size="md"
-                    onClick={onSendBackupNow}
+                    disabled={isSendingBackup}
+                    onClick={async () => {
+                      if (!onSendBackupNow) return;
+                      setIsSendingBackup(true);
+                      setDbFeedback(null);
+                      try {
+                        const res = await onSendBackupNow();
+                        if (res) setDbFeedback({ ok: res.ok, text: res.message });
+                      } finally {
+                        setIsSendingBackup(false);
+                      }
+                    }}
                   >
                     <UploadCloud className="w-4 h-4" />
-                    <span>ارسال فوری بکاپ کامل به چت تلگرام/بله (همین الان)</span>
+                    <span>{isSendingBackup ? 'در حال ارسال بکاپ کامل...' : 'ارسال فوری بکاپ کامل به تلگرام/بله'}</span>
                   </GlassButton>
 
                   <a
@@ -963,7 +1143,16 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition-colors"
                   >
                     <Download className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>دانلود مستقیم فایل JSON بکاپ</span>
+                    <span>دانلود بکاپ کامل (.json)</span>
+                  </a>
+
+                  <a
+                    href="/api/database/export?format=gz"
+                    download="payroll-db-backup.json.gz"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-900/50 hover:bg-emerald-900/80 border border-emerald-500/40 text-emerald-200 text-xs font-semibold transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>دانلود بکاپ فشرده (.json.gz)</span>
                   </a>
                 </div>
               </div>
@@ -974,28 +1163,37 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                 <h3 className="text-sm font-bold text-emerald-300 flex items-center gap-2">
                   <RotateCcw className="w-4 h-4 text-emerald-400" />
-                  <span>۲. بازگردانی دیتابیس از فایل بکاپ (Restore)</span>
+                  <span>۲. بازگردانی ۱۰۰٪ روی همین سرور یا سرور جدید (Restore)</span>
                 </h3>
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  بازگردانی ۱۰۰٪ اطلاعات
+                  پشتیبانی از .json و .json.gz
                 </span>
               </div>
 
               <div className="space-y-3 text-xs text-slate-300 leading-relaxed">
                 <p>
-                  فایل بکاپ <code className="text-emerald-300">payroll-db-backup.json</code> که قبلاً دانلود کرده‌اید یا از چت تلگرام/بله دریافت کرده‌اید را انتخاب فرمایید تا تمام اطلاعات پرسنل، فیش‌ها و سوابق پیام‌ها ۱۰۰٪ بازگردانی شود:
+                  فایل بکاپ <code className="text-emerald-300">.json</code> یا{' '}
+                  <code className="text-cyan-300">.json.gz</code> را انتخاب کنید تا تمام فیش‌ها، فایل‌های PDF و تصاویر ضمیمه، عکس‌های کارت ملی پرسنل، لیست کاربران، تاریخچه پیام‌ها و تنظیمات ربات ۱۰۰٪ روی سرور بارگذاری شوند:
                 </p>
 
                 <div className="bg-slate-900 border-2 border-dashed border-emerald-500/40 hover:border-emerald-400 rounded-2xl p-5 text-center transition-colors">
                   <input
                     type="file"
-                    accept=".json"
+                    accept=".json,.gz,.json.gz"
                     id="restoreFileInput"
-                    onChange={(e) => {
+                    disabled={isRestoring}
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (file && onRestoreDatabase) {
-                        onRestoreDatabase(file);
-                        e.target.value = '';
+                        setIsRestoring(true);
+                        setDbFeedback(null);
+                        try {
+                          const res = await onRestoreDatabase(file);
+                          if (res) setDbFeedback({ ok: res.ok, text: res.message });
+                        } finally {
+                          setIsRestoring(false);
+                        }
                       }
                     }}
                     className="hidden"
@@ -1003,10 +1201,12 @@ export const BotSettingsPanel: React.FC<BotSettingsPanelProps> = ({
                   <label htmlFor="restoreFileInput" className="cursor-pointer space-y-2 block">
                     <Upload className="w-8 h-8 text-emerald-400 mx-auto" />
                     <div className="text-xs font-bold text-white">
-                      کلیک کنید تا فایل بکاپ JSON را انتخاب و بازگردانی کنید
+                      {isRestoring
+                        ? 'در حال بارگذاری و بازگردانی کامل اطلاعات و تصاویر...'
+                        : 'کلیک کنید تا فایل بکاپ (.json یا .json.gz) را انتخاب و بازگردانی کنید'}
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      پشتیبانی از فایل‌های بکاپ دریافت شده در چت تلگرام یا بله
+                      قابل استفاده هم در پنل وب و هم با ارسال مستقیم فایل بکاپ در چت ربات تلگرام یا بله
                     </div>
                   </label>
                 </div>
